@@ -15,13 +15,15 @@ def main(argv=None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("prepare", help="download a dataset and write the fixed splits")
-    s.add_argument("--dataset", choices=["covertype", "synthetic"], default="covertype")
+    s.add_argument("--dataset", choices=["covertype", "jannis", "synthetic"], default="covertype")
     s.add_argument("--data-dir", type=Path)
 
     s = sub.add_parser("baselines", help="score the reference models through the same runner")
     s.add_argument("--data-dir", type=Path, default=ROOT / "data" / "covertype")
     s.add_argument("--out", type=Path, default=ROOT / "runs" / "baselines.json")
     s.add_argument("--budget", type=float, default=60.0)
+    s.add_argument("--solutions", default="baselines/*.py",
+                   help="glob of solution files to score, relative to the repository")
 
     s = sub.add_parser("run", help="start or resume a research run")
     s.add_argument("--run-dir", type=Path, required=True)
@@ -60,7 +62,7 @@ def main(argv=None) -> None:
 
         meta = load_meta(a.data_dir)
         results = {"_dataset": meta["name"]}  # so a run never borrows another dataset's bar
-        for path in sorted((ROOT / "baselines").glob("*.py")):
+        for path in sorted(ROOT.glob(a.solutions)):
             val, test, secs = [], [], []
             for seed in (0, 1, 2):
                 res = sandbox.run_fit(

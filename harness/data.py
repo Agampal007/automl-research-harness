@@ -99,6 +99,25 @@ def prepare_covertype(out: Path) -> None:
     )
 
 
+def prepare_jannis(out: Path) -> None:
+    """Jannis (OpenML 41168): 83,733 rows, 54 anonymised numeric features, 4 classes."""
+    from sklearn.datasets import fetch_openml
+
+    bunch = fetch_openml(data_id=41168, as_frame=False, parser="liac-arff")
+    _, y = np.unique(bunch.target, return_inverse=True)
+    write_dataset(
+        out,
+        bunch.data,
+        y,
+        name="jannis",
+        feature_names=list(bunch.feature_names),
+        description=(
+            "Jannis, from the OpenML AutoML benchmark: a 4-class problem with 54 anonymised "
+            "numeric features. Nothing is known about what the features mean."
+        ),
+    )
+
+
 def prepare_synthetic(out: Path, n: int = 6000, seed: int = 0) -> None:
     """Small non-linear toy problem used by the test suite."""
     rng = np.random.default_rng(seed)

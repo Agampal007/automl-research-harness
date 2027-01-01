@@ -92,7 +92,7 @@ def test_static_check_rejects(snippet):
 
 
 def test_static_check_accepts_shipped_solutions():
-    for path in (ROOT / "baselines").glob("*.py"):
+    for path in (ROOT / "baselines").rglob("*.py"):  # includes baselines/controls
         assert sandbox.static_check(path.read_text()) == [], path.name
 
 
