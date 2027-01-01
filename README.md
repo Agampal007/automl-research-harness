@@ -115,6 +115,65 @@ The difference in final accuracy is small enough to be run-to-run variation.
 What is not noise is the content of the journal: the first run contains no
 probe and no feature engineering, and the second contains both.
 
+## A second dataset: Jannis
+
+Covertype has named features with an obvious meaning, and a strong tree model is the expected
+answer. To check that the loop is not tuned to one dataset, the third run uses Jannis from the
+OpenML AutoML benchmark: 83,733 rows, 54 anonymised numeric features and 4 classes, one of them 2%
+of the rows. Nothing says what the features are. Same model, budget and loop as run 2 (the bar and
+the probe-first rule), with references scored on these splits:
+[`runs/qwen-jannis`](runs/qwen-jannis) ([report](runs/qwen-jannis/report.md)).
+
+![progress](runs/qwen-jannis/progress.png)
+
+| | Validation accuracy | Test accuracy (hidden during the run) | Training time per run |
+|---|---|---|---|
+| Seed solution (plain MLP) | 0.6283 ± 0.0019 | 0.6309 ± 0.0012 | 58 s |
+| Final incumbent (iteration 21 of 30) | **0.7272 ± 0.0002** | **0.7335 ± 0.0011** | 72.6-75.1 s |
+| Reference: logistic regression | 0.6419 | 0.6453 | 11 s |
+| Reference: hand-configured LightGBM | 0.7255 | 0.7311 | 30 s |
+| Control: the same LightGBM with 2.5x the trees at a lower learning rate | 0.7246 | 0.7297 | 53 s |
+
+- **For the first time, the researcher beat the reference, and on the test split too.** The final
+  ensemble scores 0.7335 on test against LightGBM's 0.7311, having only ever seen validation scores.
+  Both Covertype runs ended below LightGBM.
+- **The probe read structure into anonymous features.** It saw the features fall into groups of
+  three on a 0-255 scale, took them for image colour channels, and iteration 7 added ratios and
+  differences between them (+0.0023 on validation). Whether Jannis really comes from images is not
+  documented; the features helped either way.
+- **Most of the gain came from mixing tree learners.** HistGB in place of the MLP, leaf-wise
+  growth, an ensemble of five, then LightGBM added to it, half the ensemble on raw features and half
+  on engineered ones, and finally LightGBM's random-threshold mode for diversity. A neural network
+  was tried twice: alone it scored 0.6735 (iteration 3), and as an ensemble member its gain was
+  within seed noise (iteration 17).
+- **It caught its own overfitting.** Iteration 9 tuned the ensemble weights on an internal split
+  and scored 0.7222 there but 0.7181 on validation; iteration 10 went back to equal weights as an
+  ablation, and that was accepted.
+- **The win used more training time.** The final ensemble trains for 72.6-75.1 seconds, past the
+  nominal 60-second budget (the runner only kills a run after a further 90 seconds), and its own
+  time check stops it after two models. LightGBM trains for 30. To
+  see whether time alone explains the gap, a control gives the same LightGBM 2.5 times the trees at
+  a lower learning rate: it trained for 53 seconds and scored lower, not higher (0.7246 and 0.7297).
+  That is one setting and still short of 73 seconds, so it does not rule out a better-tuned
+  LightGBM, but simply training this one for longer does not close the gap.
+- **The last accepted step did not carry over to test.** Iteration 16 had the best test score of
+  the run (0.7343); iteration 21 raised validation to 0.7272 but test fell to 0.7335, a difference
+  within the seed noise. Thirty rounds of selection on one validation split is where this would
+  start to show.
+- **8 of 30 iterations were lost to truncated replies**, 6 of them in the last 13. The local
+  server counts the model's reasoning against the 10,000-token reply limit, and as the file it
+  rewrites each turn grew to 6.6 KB, more replies ran out before the code block closed. A larger
+  limit or context window is the obvious change; it was not tested here.
+
+```bash
+python -m harness prepare --dataset jannis
+python -m harness baselines --data-dir data/jannis --out runs/baselines-jannis.json
+python -m harness run --run-dir runs/qwen-jannis --data-dir data/jannis \
+    --baselines runs/baselines-jannis.json --backend lmstudio --model qwen/qwen3.8-27b
+python -m harness baselines --data-dir data/jannis --out runs/jannis-controls.json \
+    --solutions "baselines/controls/*.py"
+```
+
 ## How the loop works
 
 ```

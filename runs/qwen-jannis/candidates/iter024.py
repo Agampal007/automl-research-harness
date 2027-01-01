@@ -1,0 +1,156 @@
+"""3-model LightGBM ensemble: std-eng, std-raw, et-eng — all fit within 60s budget."""
+
+import time
+import numpy as np
+import lightgbm as lgb
+
+
+def _engineer_features(X):
+    """Add channel ratios and differences to the raw feature matrix."""
+    def safe_ratio(a, b):
+        return a / (b + 1e-6)
+    
+    new_features = []
+    
+    # RGB channel ratios (means)
+    new_features.append(safe_ratio(X[:, 10], X[:, 11]))
+    new_features.append(safe_ratio(X[:, 10], X[:, 12]))
+    new_features.append(safe_ratio(X[:, 11], X[:, 12]))
+    
+    # RGB channel differences (means)
+    new_features.append(X[:, 10] - X[:, 11])
+    new_features.append(X[:, 10] - X[:, 12])
+    new_features.append(X[:, 11] - X[:, 12])
+    
+    # RGB std ratios
+    new_features.append(safe_ratio(X[:, 13], X[:, 14]))
+    new_features.append(safe_ratio(X[:, 13], X[:, 15]))
+    new_features.append(safe_ratio(X[:, 14], X[:, 15]))
+    
+    # RGB std differences
+    new_features.append(X[:, 13] - X[:, 14])
+    new_features.append(X[:, 13] - X[:, 15])
+    new_features.append(X[:, 14] - X[:, 15])
+    
+    # Channel D stats
+    new_features.append(safe_ratio(X[:, 19], X[:, 10]))
+    new_features.append(safe_ratio(X[:, 19], X[:, 11]))
+    new_features.append(safe_ratio(X[:, 19], X[:, 12]))
+    
+    # Channel E stats
+    new_features.append(safe_ratio(X[:, 27], X[:, 10]))
+    new_features.append(safe_ratio(X[:, 27], X[:, 11]))
+    new_features.append(safe_ratio(X[:, 27], X[:, 12]))
+    
+    # Channel F stats
+    new_features.append(safe_ratio(X[:, 36], X[:, 10]))
+    new_features.append(safe_ratio(X[:, 36], X[:, 11]))
+    new_features.append(safe_ratio(X[:, 36], X[:, 12]))
+    
+    # Channel G stats
+    new_features.append(safe_ratio(X[:, 43], X[:, 10]))
+    new_features.append(safe_ratio(X[:, 43], X[:, 11]))
+    new_features.append(safe_ratio(X[:, 43], X[:, 12]))
+    
+    # Channel H stats
+    new_features.append(safe_ratio(X[:, 48], X[:, 10]))
+    new_features.append(safe_ratio(X[:, 48], X[:, 11]))
+    new_features.append(safe_ratio(X[:, 48], X[:, 12]))
+    
+    # Normalized features ratios
+    new_features.append(safe_ratio(X[:, 0], X[:, 1]))
+    new_features.append(safe_ratio(X[:, 0], X[:, 2]))
+    new_features.append(safe_ratio(X[:, 1], X[:, 2]))
+    new_features.append(X[:, 0] - X[:, 1])
+    new_features.append(X[:, 0] - X[:, 2])
+    new_features.append(X[:, 1] - X[:, 2])
+    
+    new_features.append(safe_ratio(X[:, 4], X[:, 5]))
+    new_features.append(X[:, 4] - X[:, 5])
+    
+    new_features.append(safe_ratio(X[:, 6], X[:, 7]))
+    new_features.append(X[:, 6] - X[:, 7])
+    
+    new_features.append(safe_ratio(X[:, 8], X[:, 0]))
+    new_features.append(X[:, 8] - X[:, 0])
+    
+    new_features.append(safe_ratio(X[:, 9], X[:, 1]))
+    new_features.append(X[:, 9] - X[:, 1])
+    
+    # Skew channel differences
+    new_features.append(X[:, 16] - X[:, 17])
+    new_features.append(X[:, 16] - X[:, 18])
+    new_features.append(X[:, 17] - X[:, 18])
+    
+    new_feats = np.column_stack(new_features).astype(np.float32)
+    return np.hstack([X, new_feats]).astype(np.float32)
+
+
+def fit(X_train, y_train, *, seed, device, time_budget_s, log):
+    start = time.time()
+    n_samples = len(y_train)
+    n_classes = len(np.unique(y_train))
+
+    X_train_eng = _engineer_features(X_train)
+    print(f"Engineered features: {X_train.shape[1]} -> {X_train_eng.shape[1]}")
+
+    # 3 diverse models, each fast enough to fit in ~15-18s
+    models_to_train = [
+        # Model 0: Standard LGB on engineered features
+        (dict(n_estimators=800, learning_rate=0.05, num_leaves=63,
+              min_child_samples=20, reg_lambda=1.0, max_bin=128,
+              subsample=0.8, subsample_freq=1, colsample_bytree=0.7,
+              extra_trees=False), 'eng'),
+        # Model 1: Standard LGB on raw features (simpler trees = faster)
+        (dict(n_estimators=800, learning_rate=0.05, num_leaves=31,
+              min_child_samples=25, reg_lambda=2.0, max_bin=128,
+              subsample=0.85, subsample_freq=1, colsample_bytree=0.6,
+              extra_trees=False), 'raw'),
+        # Model 2: Extra-trees LGB on engineered features (random splits = different errors)
+        (dict(n_estimators=1000, learning_rate=0.06, num_leaves=63,
+              min_child_samples=20, reg_lambda=1.0, max_bin=128,
+              subsample=0.8, subsample_freq=1, colsample_bytree=0.5,
+              extra_trees=True), 'eng'),
+    ]
+
+    final_models = []
+    model_meta = []
+
+    for i, (cfg, feat_type) in enumerate(models_to_train):
+        elapsed = time.time() - start
+        if elapsed > time_budget_s * 0.92:
+            print(f"  Time budget hit before model {i}")
+            break
+        
+        X_fit = X_train_eng if feat_type == 'eng' else X_train
+        t0 = time.time()
+        model = lgb.LGBMClassifier(random_state=seed + i * 7, verbose=-1, n_jobs=4, **cfg)
+        model.fit(X_fit, y_train)
+        final_models.append(model)
+        model_meta.append(feat_type)
+        print(f"  Model {i} ({'ET' if cfg.get('extra_trees') else 'std'}-{feat_type}): {time.time()-t0:.1f}s, total={time.time()-start:.1f}s")
+        log(i, train_loss=0)
+
+    n_final = len(final_models)
+    elapsed = time.time() - start
+    print(f"  Final models: {n_final}, elapsed={elapsed:.1f}s")
+
+    def predict(X_new):
+        X_new_eng = _engineer_features(X_new)
+        n = len(X_new)
+        batch_size = 50000
+        all_proba = np.zeros((n, n_classes), dtype=np.float64)
+        for start_i in range(0, n, batch_size):
+            end_i = min(start_i + batch_size, n)
+            X_batch_raw = X_new[start_i:end_i]
+            X_batch_eng = X_new_eng[start_i:end_i]
+            batch_proba = np.zeros((end_i - start_i, n_classes), dtype=np.float64)
+            for j, model in enumerate(final_models):
+                if model_meta[j] == 'eng':
+                    batch_proba += model.predict_proba(X_batch_eng)
+                else:
+                    batch_proba += model.predict_proba(X_batch_raw)
+            all_proba[start_i:end_i] = batch_proba / n_final
+        return np.argmax(all_proba, axis=1)
+
+    return predict
